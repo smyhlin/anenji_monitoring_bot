@@ -51,7 +51,10 @@ class Alerts:
                 f"🕐 {silence / 60:.0f} хв без даних\n"
                 f"<i>{reason}</i>"
             )
-        elif self._offline_announced and self._state.age() is not None:
-            if self._state.age() < self._offline_after:
-                self._offline_announced = False
-                await self._send("✅ <b>Зв'язок з інвертором відновлено</b>")
+        elif (
+            self._offline_announced
+            and (age := self._state.age()) is not None
+            and age < self._offline_after
+        ):
+            self._offline_announced = False
+            await self._send("✅ <b>Зв'язок з інвертором відновлено</b>")
