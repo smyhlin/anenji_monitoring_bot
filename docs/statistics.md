@@ -5,6 +5,7 @@
 | table | written by | content |
 |---|---|---|
 | `grid_events` | `Store.set_grid_state`, importer | one row per grid state change (`ts`, `powered`) |
+| `grid_gaps` | monitor | intervals without telemetry |
 | `soc_hourly` | `SignalEngine.observe`, importer | per hour: `min_soc`, `max_soc`, `sum_soc`, `count` |
 | `meta` | poller/engine | `grid_powered`, `grid_since`, `last_seen` |
 
@@ -32,9 +33,15 @@ flowchart LR
 | `/stats 3m` / `6 months` | months (`m` = months, not minutes) |
 | `/stats 2y` / `years` | years |
 
-Ukrainian words work (`2 тижні`, `3 місяці`). Percentages are computed over the
-*covered* interval, and when the database is younger than the requested window the
-card adds `ℹ️ Дані з 01.11 13:48 · покриття 4хв` instead of pretending.
+Ukrainian words work (`2 тижні`, `3 місяці`). Percentages use the whole requested
+window: time without history or telemetry is shown separately as `Невідомо`, not as
+power on or off. A telemetry gap still in progress is included once the last sample
+is stale. The coverage line reports the time for which a grid state was observed.
+
+Outage counts include only outages with observed off-time. A gap within an outage
+does not create another outage; the longest and average durations include only
+observed off-time, not the unknown interval. Outages entirely hidden by missing
+telemetry cannot be counted.
 
 ## Battery percentage
 

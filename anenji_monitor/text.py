@@ -52,6 +52,14 @@ def percent(part: float, whole: float) -> str:
     return f"{0 if whole <= 0 else part / whole * 100:.0f}%"
 
 
+def gap_transition(powered: bool, start: float, end: float) -> str:
+    change = "🟢 Світло з'явилося" if powered else "🔴 Світло зникло"
+    return (
+        f"<b>{change} під час втрати зв’язку</b>\n"
+        f"Без даних: {moment(start)} — {moment(end)} ({format_duration(end - start)}).\n"
+        "Точний час зміни невідомий."
+    )
+
 def transition_message(powered: bool, at: float, previous_duration: float) -> str:
     if powered:
         return (

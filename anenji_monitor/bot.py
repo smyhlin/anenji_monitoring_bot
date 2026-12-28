@@ -324,7 +324,11 @@ def build_router(ctx: BotContext) -> Router:
             ctx.poller.state, ctx.registers, stale_after=ctx.stale_after, grid_since=since
         )
         reading = ctx.poller.state.latest
-        bulb = render.bulb_for(reading.values) if reading else None
+        bulb = (
+            render.bulb_for(reading.values)
+            if reading and not render.is_stale(reading, ctx.stale_after)
+            else None
+        )
         if bulb is None or len(body) > MAX_CAPTION:
             await message.answer(body)
             return
@@ -340,7 +344,7 @@ def build_router(ctx: BotContext) -> Router:
                 "<code>3m</code>, <code>2 years</code>"
             )
             return
-        summary = stats.summarize(ctx.store, seconds)
+        summary = stats.summarize(ctx.store, seconds, stale_after=ctx.stale_after)
         await message.answer(stats.render_stats(summary, label))
 
     @router.message(Command("battery"), member)

@@ -72,6 +72,7 @@ class Stats:
     longest_outage: float
     soc: SocSummary | None
     first_event: float | None = None
+    unknown: float = 0.0
 
     @property
     def window(self) -> float:
@@ -90,27 +91,45 @@ class Stats:
         return self.unpowered / self.outages if self.outages else 0.0
 
 
-def summarize(store: Store, seconds: float, now: float | None = None) -> Stats:
+def summarize(
+    store: Store, seconds: float, now: float | None = None, *, stale_after: float = 60.0
+) -> Stats:
     until = time.time() if now is None else now
     since = until - seconds
     events = store.grid_events(since, until)
-    if not events:
-        return Stats(since, until, 0.0, 0.0, 0, 0.0, store.soc_summary(since, until))
+    gaps = store.grid_gaps(since, until, stale_after=stale_after)
 
     segments: list[tuple[bool, float, float]] = []
-    state = events[0][1]
-    cursor = max(since, events[0][0]) if events[0][0] < since else events[0][0]
-    for timestamp, powered in events[1:]:
-        if timestamp > cursor:
-            segments.append((state, cursor, timestamp))
-        state, cursor = powered, timestamp
-    if cursor < until:
-        segments.append((state, cursor, until))
+    if events:
+        state = events[0][1]
+        cursor = max(since, events[0][0])
+        for timestamp, powered in events[1:]:
+            if timestamp > cursor:
+                segments.append((state, cursor, timestamp))
+            state, cursor = powered, timestamp
+        if cursor < until:
+            segments.append((state, cursor, until))
 
-    powered_seconds = sum(end - start for state, start, end in segments if state)
-    unpowered_seconds = sum(end - start for state, start, end in segments if not state)
-    outages = sum(1 for state, start, end in segments if not state and end > start)
-    longest = max((end - start for state, start, end in segments if not state), default=0.0)
+    powered_seconds = 0.0
+    unpowered_seconds = 0.0
+    outage_durations: list[float] = []
+    gap_index = 0
+    for state, start, end in segments:
+        while gap_index < len(gaps) and gaps[gap_index][1] <= start:
+            gap_index += 1
+        observed = end - start
+        index = gap_index
+        while index < len(gaps) and gaps[index][0] < end:
+            gap_start, gap_end = gaps[index]
+            observed -= max(0.0, min(end, gap_end) - max(start, gap_start))
+            index += 1
+        if state:
+            powered_seconds += observed
+        elif observed > 0:
+            unpowered_seconds += observed
+            outage_durations.append(observed)
+    outages = len(outage_durations)
+    longest = max(outage_durations, default=0.0)
     return Stats(
         since=since,
         until=until,
@@ -120,22 +139,26 @@ def summarize(store: Store, seconds: float, now: float | None = None) -> Stats:
         longest_outage=longest,
         soc=store.soc_summary(since, until),
         first_event=segments[0][1] if segments else None,
+        unknown=max(0.0, until - since - powered_seconds - unpowered_seconds),
     )
 
 
 def render_stats(stats: Stats, label: str) -> str:
-    total = stats.total
+    total = stats.window
     lines = [
         f"📊 <b>Статистика · {label}</b>",
         f"🟢 Світло було <b>{percent(stats.powered, total)}</b> ({format_duration(stats.powered)})",
         f"🔴 Без світла <b>{percent(stats.unpowered, total)}</b> ({format_duration(stats.unpowered)})",
+        f"⚪ Невідомо <b>{percent(stats.unknown, total)}</b> ({format_duration(stats.unknown)})",
     ]
     if stats.outages:
         lines.append(
-            f"<blockquote>⚡ Відключень: <b>{stats.outages}</b>\n"
-            f"⏱ Найдовше: <b>{format_duration(stats.longest_outage)}</b>\n"
-            f"📉 У середньому: <b>{format_duration(stats.average_outage)}</b></blockquote>"
+            f"<blockquote>⚡ Спостережених відключень: <b>{stats.outages}</b>\n"
+            f"⏱ Найдовше (спостережено): <b>{format_duration(stats.longest_outage)}</b>\n"
+            f"📉 У середньому (спостережено): <b>{format_duration(stats.average_outage)}</b></blockquote>"
         )
+    elif stats.unknown:
+        lines.append("<blockquote>⚡ Відключень не спостерігалося</blockquote>")
     else:
         lines.append("<blockquote>⚡ Відключень не було</blockquote>")
     soc = stats.soc
@@ -147,11 +170,9 @@ def render_stats(stats: Stats, label: str) -> str:
                 f"🔋 Батарея: {soc.minimum:.0f}–{soc.maximum:.0f}% "
                 f"(сер. {soc.average:.0f}%)"
             )
-    if stats.first_event is not None and stats.covered < stats.window * 0.95:
-        lines.append(
-            f"ℹ️ Дані з {moment(stats.first_event)} · "
-            f"покриття {format_duration(stats.covered)}"
-        )
+    if stats.covered < stats.window * 0.95:
+        start = f"Дані з {moment(stats.first_event)} · " if stats.first_event is not None else ""
+        lines.append(f"ℹ️ {start}покриття {format_duration(stats.covered)}")
     lines.append(
         f"<i>{day_label(stats.since)} → {day_label(stats.until)}</i>"
     )

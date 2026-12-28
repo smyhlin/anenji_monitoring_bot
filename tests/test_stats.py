@@ -80,6 +80,7 @@ class SummarizeTest(unittest.TestCase):
         result = stats.summarize(self.store, 3600, now=10000.0)
         self.assertEqual(result.powered, 0.0)
         self.assertEqual(result.outages, 0)
+        self.assertEqual(result.unknown, 3600.0)
         self.assertIsNone(result.soc)
 
     def test_includes_soc_summary(self):
@@ -89,6 +90,57 @@ class SummarizeTest(unittest.TestCase):
         result = stats.summarize(self.store, 1000, now=10000.0)
         self.assertEqual(result.soc.minimum, 40.0)
         self.assertEqual(result.soc.maximum, 60.0)
+
+    def test_gap_inside_outage_does_not_create_another_outage(self):
+        self.store.set_grid_state(True, 0.0)
+        self.store.set_grid_state(False, 100.0)
+        self.store.set_grid_state(True, 900.0)
+        self.store.add_grid_gap(300.0, 500.0)
+        result = stats.summarize(self.store, 1000, now=1000.0)
+        self.assertEqual((result.powered, result.unpowered, result.unknown), (200, 600, 200))
+        self.assertEqual((result.outages, result.longest_outage, result.average_outage), (1, 600, 600))
+
+    def test_gap_crosses_window_and_state_boundaries(self):
+        self.store.set_grid_state(True, 0.0)
+        self.store.set_grid_state(False, 150.0)
+        self.store.set_grid_state(True, 250.0)
+        self.store.add_grid_gap(50.0, 200.0)
+        result = stats.summarize(self.store, 200, now=300.0)
+        self.assertEqual((result.powered, result.unpowered, result.unknown), (50, 50, 100))
+        self.assertEqual((result.outages, result.longest_outage), (1, 50))
+
+    def test_fully_hidden_outage_is_not_counted(self):
+        self.store.set_grid_state(True, 0.0)
+        self.store.set_grid_state(False, 100.0)
+        self.store.set_grid_state(True, 200.0)
+        self.store.add_grid_gap(100.0, 200.0)
+        result = stats.summarize(self.store, 300, now=300.0)
+        self.assertEqual((result.powered, result.unpowered, result.unknown), (200, 0, 100))
+        self.assertEqual(result.outages, 0)
+
+    def test_partial_history_and_gap_do_not_double_count_unknown(self):
+        self.store.set_grid_state(False, 200.0)
+        self.store.add_grid_gap(100.0, 300.0)
+        result = stats.summarize(self.store, 400, now=400.0)
+        self.assertEqual((result.powered, result.unpowered, result.unknown), (0, 100, 300))
+        self.assertEqual(result.longest_outage, 100)
+
+    def test_ongoing_gap_uses_configured_staleness(self):
+        self.store.set_grid_state(False, 0.0)
+        self.store.set_last_seen(800.0)
+        stale = stats.summarize(self.store, 1000, now=1000.0, stale_after=100.0)
+        fresh = stats.summarize(self.store, 1000, now=1000.0, stale_after=200.0)
+        self.assertEqual((stale.unpowered, stale.unknown), (800, 200))
+        self.assertEqual((fresh.unpowered, fresh.unknown), (1000, 0))
+
+    def test_full_gap_reports_no_observed_outage(self):
+        self.store.set_grid_state(False, 0.0)
+        self.store.add_grid_gap(0.0, 1000.0)
+        result = stats.summarize(self.store, 1000, now=1000.0)
+        self.assertEqual((result.unpowered, result.unknown, result.outages), (0, 1000, 0))
+        body = stats.render_stats(result, "період")
+        self.assertIn("Невідомо <b>100%</b>", body)
+        self.assertIn("Відключень не спостерігалося", body)
 
 
 class RenderStatsTest(unittest.TestCase):
@@ -108,8 +160,8 @@ class RenderStatsTest(unittest.TestCase):
         self.assertIn("📊 <b>Статистика · останні 7 днів</b>", body)
         self.assertIn("🟢 Світло було <b>70%</b> (11хв)", body)
         self.assertIn("🔴 Без світла <b>30%</b> (5хв)", body)
-        self.assertIn("⚡ Відключень: <b>2</b>", body)
-        self.assertIn("⏱ Найдовше: <b>3хв</b>", body)
+        self.assertIn("⚡ Спостережених відключень: <b>2</b>", body)
+        self.assertIn("⏱ Найдовше (спостережено): <b>3хв</b>", body)
         self.assertIn("<blockquote>", body)
 
     def test_marks_partial_coverage(self):
@@ -123,11 +175,13 @@ class RenderStatsTest(unittest.TestCase):
                 longest_outage=180.0,
                 soc=None,
                 first_event=86220.0,
+                unknown=86220.0,
             ),
             "остання доба",
         )
         self.assertIn("покриття 3хв", body)
-        self.assertIn("🔴 Без світла <b>100%</b> (3хв)", body)
+        self.assertIn("🔴 Без світла <b>0%</b> (3хв)", body)
+        self.assertIn("Невідомо <b>100%</b>", body)
 
     def test_renders_stable_soc_as_single_value(self):
         summary = stats.SocSummary(minimum=78.0, maximum=78.4, average=78.1, samples=10)

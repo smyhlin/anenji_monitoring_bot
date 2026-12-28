@@ -103,14 +103,18 @@ async def startup_report(
     config: config_module.Config,
     poller: Poller,
     engine: SignalEngine,
-    started_at: float,
     last_seen: float | None,
     last_powered: bool | None,
 ) -> None:
-    """Explain the downtime once, then silently adopt the observed state."""
     reading = await wait_for_reading(poller, timeout=max(45.0, config.inverter.connect_timeout))
-    powered_now = grid_present(reading.values) if reading else None
-    gap = None if last_seen is None else max(0.0, started_at - last_seen)
+    if reading is None:
+        return
+    powered_now = grid_present(reading.values)
+    gap = None if last_seen is None else max(0.0, reading.timestamp - last_seen)
+    interrupted = gap is not None and gap > engine.stale_after
+    if interrupted and last_powered is not None and powered_now != last_powered:
+        # Let the stream confirm the relay and send one change notice, not a startup guess.
+        return
     verdict = recovery.classify(
         gap=gap,
         last_powered=last_powered,
@@ -118,7 +122,7 @@ async def startup_report(
         reboot_after=config.recovery.reboot_after,
         drained_after=config.recovery.drained_after,
     )
-    soc = reading.values.get("battery_soc") if reading else None
+    soc = reading.values.get("soc", reading.values.get("battery_soc"))
 
     if verdict.worth_reporting:
         await publish_recovery(
@@ -133,22 +137,18 @@ async def startup_report(
         )
         log.info("startup report: %s (gap %.0fs)", verdict.kind, verdict.gap)
 
-    if reading is not None:
+    if not interrupted:
         engine.grid.rebase(reading)
-        if powered_now is not None:
-            # Only a cold start (no history, or downtime past reboot_after) repaints
-            # unconditionally; a quick restart leaves an already-correct photo alone.
-            cold_start = verdict.gap >= config.recovery.reboot_after
-            await sync_photos(
-                bot, store, powered_now, force=cold_start or verdict.kind == recovery.FIRST_START
-            )
-    store.set_last_seen(reading.timestamp if reading else started_at)
+    if powered_now is not None:
+        cold_start = verdict.gap >= config.recovery.reboot_after
+        await sync_photos(
+            bot, store, powered_now, force=cold_start or verdict.kind == recovery.FIRST_START
+        )
 
 
 async def run(args: argparse.Namespace) -> None:
     config = config_module.load(args.config)
     inverter = config.inverter
-    started_at = time.time()
 
     link = AnenjiLink(
         inverter.host,
@@ -175,6 +175,7 @@ async def run(args: argparse.Namespace) -> None:
         store,
         grid_watcher,
         BatteryWatcher(config.alerts.soc_levels, settle_seconds=config.alerts.soc_settle),
+        stale_after=max(60.0, inverter.poll_interval * 4),
     )
     ctx = BotContext(
         config=config,
@@ -182,7 +183,7 @@ async def run(args: argparse.Namespace) -> None:
         registers=registers,
         store=store,
         engine=engine,
-        stale_after=max(60.0, inverter.poll_interval * 4),
+        stale_after=engine.stale_after,
     )
 
     bot = Bot(
@@ -206,7 +207,7 @@ async def run(args: argparse.Namespace) -> None:
     # Commands answer immediately; the downtime story is posted once the first
     # reading is in, and only then does the event stream take over.
     await startup_report(
-        bot, store, config, poller, engine, started_at, last_seen, last_powered
+        bot, store, config, poller, engine, last_seen, last_powered
     )
     background.append(
         asyncio.create_task(

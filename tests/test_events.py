@@ -397,6 +397,45 @@ class SignalEngineTest(unittest.TestCase):
         self.assertEqual(self.store.last_seen(), 5000.0)
         self.assertEqual(self.store.soc_summary(0, 10_000).maximum, 75.0)
 
+    def test_changed_during_gap_reports_bounds_instead_of_exact_switch_time(self):
+        self.engine.observe(reading(GRID_UP, 1000))
+        self.engine.observe(reading(GRID_UP, 1010))
+        event, = self.engine.observe(reading(GRID_DOWN, 11200))
+        self.assertIn("Світло зникло під час втрати зв’язку", event.render())
+        self.assertIn(text.moment(1010), event.render())
+        self.assertIn(text.moment(11200), event.render())
+        self.assertNotIn("Воно було", event.render())
+        self.assertEqual(self.store.grid_gaps(0, 11200), [(1010, 11200)])
+        self.assertEqual(self.engine.grid.current(), (False, 11200))
+
+    def test_reconnect_same_state_restarts_duration_without_extra_outage(self):
+        self.engine.observe(reading(GRID_DOWN, 1000))
+        self.assertEqual(self.engine.observe(reading(GRID_DOWN, 2000)), [])
+        self.assertEqual(self.engine.grid.display_state(), (False, 2000))
+        event, = self.engine.observe(reading(GRID_UP, 2020))
+        self.assertEqual(event.previous_duration, 20)
+        self.assertNotIn("втрати", event.render())
+        self.assertEqual(self.store.grid_events(0, 2020), [(1000, False), (2020, True)])
+
+    def test_restore_after_restart_needs_continuous_confirmation(self):
+        self.engine.observe(reading(GRID_DOWN, 1000))
+        engine = SignalEngine(
+            self.store, GridWatcher(self.store, settle=120), BatteryWatcher(())
+        )
+        for timestamp in (2000, 2060, 3000, 3060):
+            self.assertEqual(engine.observe(reading(GRID_UP, timestamp)), [])
+        event, = engine.observe(reading(GRID_UP, 3120))
+        self.assertIn("Світло з'явилося під час втрати зв’язку", event.render())
+        self.assertEqual(event.at, 3000)
+        self.assertEqual(self.store.grid_gaps(0, 3120), [(1000, 2000), (2060, 3000)])
+
+    def test_active_gap_starts_at_last_sample_only_after_expiry(self):
+        self.engine.observe(reading(GRID_UP, 1000))
+        self.assertEqual(self.store.grid_gaps(0, 1060), [])
+        self.assertEqual(self.store.grid_gaps(0, 1061), [(1000, 1061)])
+        self.engine.observe(reading(GRID_UP, 1100))
+        self.assertEqual(self.store.grid_gaps(1020, 1080), [(1020, 1080)])
+
     def test_observe_emits_transition_and_battery_alerts(self):
         self.engine.observe(reading({**GRID_UP, 229: 60}, 1000.0))
         events_out = self.engine.observe(reading({**GRID_DOWN, 229: 49}, 1010.0))
@@ -412,7 +451,8 @@ class StreamTest(unittest.TestCase):
         store = Store(path)
         try:
             engine = SignalEngine(
-                store, GridWatcher(store, confirm_samples=1), BatteryWatcher((50, 25))
+                store, GridWatcher(store, confirm_samples=1), BatteryWatcher((50, 25)),
+                stale_after=120,
             )
             state = MonitorState()
             state.latest = reading({**GRID_UP, 229: 60}, 1000.0)

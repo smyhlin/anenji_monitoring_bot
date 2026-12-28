@@ -39,6 +39,10 @@ def _age_text(seconds: float) -> str:
     return format_duration(seconds)
 
 
+def is_stale(reading: Reading, stale_after: float) -> bool:
+    return time.time() - reading.timestamp > stale_after
+
+
 def _footer(state: MonitorState, reading: Reading, stale_after: float) -> list[str]:
     age = max(0.0, time.time() - reading.timestamp)
     lines = [f"<i>🕐 {clock(reading.timestamp)} · {day_label(reading.timestamp)}</i>"]
@@ -50,7 +54,7 @@ def _footer(state: MonitorState, reading: Reading, stale_after: float) -> list[s
 
 
 def _no_data(state: MonitorState) -> str:
-    lines = ["⚪ <b>Даних ще немає</b>"]
+    lines = ["⚪ <b>Стан мережі невідомий</b>", "Даних ще немає"]
     if state.last_error:
         lines.append(f"⚠️ остання помилка: <code>{escape(state.last_error)}</code>")
     return "\n".join(lines)
@@ -122,7 +126,16 @@ def status(
         if row:
             details.append(f"{emoji} {row}")
 
-    lines = [_grid_header(powered, grid_since)]
+    stale = is_stale(reading, stale_after)
+    if stale:
+        lines = [
+            "⚪ <b>Стан мережі невідомий від останнього показника</b>",
+            "Останній відомий стан: " + _grid_header(powered, None),
+        ]
+        if details:
+            lines.append("Останні відомі показники:")
+    else:
+        lines = [_grid_header(powered, grid_since)]
     if details:
         lines.append("<blockquote>" + "\n".join(details) + "</blockquote>")
     return "\n".join(lines + _footer(state, reading, stale_after))

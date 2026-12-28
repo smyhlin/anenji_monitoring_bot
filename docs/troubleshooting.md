@@ -10,13 +10,15 @@ start is compared with `last_seen` and the stored grid state:
 | no history | — | any | 🟢 Моніторинг запущено |
 | < 5 min | any | any | silent |
 | 5–30 min | any | any | 🔄 Бот був вимкнений · 🕐 без моніторингу 15хв |
-| ≥ 30 min | 🔴 не було | 🟢 є | 🪫 Інвертор вимкнувся — батарея розрядилась |
+| telemetry expired, state changed | either | opposite | change during the gap, exact time unknown |
 | ≥ 30 min | other | any | 😴 Довга пауза моніторингу |
 
 Each card states the current grid state, whether it changed while the bot was down, and
-the SOC. The observed state is then adopted silently (`rebase`) so the stream does not
-re-post the same transition a second later. `rebase` keeps the stored transition time
-when the state is unchanged — that is why "Світла немає · 4год" survives restarts.
+the SOC. After more than 60 seconds without data (or four polling intervals if longer), the
+interval between valid readings is unknown, even across restarts. A change takes
+precedence over the startup card and still requires the normal relay confirmation.
+If the state matches, no extra transition is counted. The current duration starts at
+reconnection. Short restarts with unchanged state preserve the previous duration.
 
 Thresholds: `[recovery] reboot_after` (300 s) and `drained_after` (1800 s).
 

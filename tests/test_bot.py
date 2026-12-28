@@ -4,6 +4,7 @@ import os
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.base import BaseSession
@@ -325,6 +326,30 @@ class RoleTest(unittest.TestCase):
         replies = self.ask("/status", self.MODERATOR)
         self.assertEqual(len(replies), 1)
         self.assertIn("Світла немає", replies[0])
+
+    def test_stale_status_is_text_with_unknown_grid(self):
+        old = self.ctx.poller.state.latest
+        self.ctx.poller.state.latest = Reading(time.time() - 300, old.values, old.raw)
+        replies = self.ask("/status", self.MODERATOR)
+        self.assertEqual(len(replies), 1)
+        self.assertEqual(self.session.captions, [])
+        self.assertIn("Стан мережі невідомий", replies[0])
+        self.assertIn("Останній відомий стан:", replies[0])
+
+    def test_status_without_reading_is_text_with_unknown_grid(self):
+        self.ctx.poller.state.latest = None
+        replies = self.ask("/status", self.MODERATOR)
+        self.assertEqual(len(replies), 1)
+        self.assertEqual(self.session.captions, [])
+        self.assertIn("Стан мережі невідомий", replies[0])
+        self.assertIn("Даних ще немає", replies[0])
+
+    def test_stats_passes_configured_staleness(self):
+        from anenji_monitor import stats
+
+        with patch.object(stats, "summarize", wraps=stats.summarize) as summarize:
+            self.ask("/stats", self.MODERATOR)
+        self.assertEqual(summarize.call_args.kwargs["stale_after"], self.ctx.stale_after)
 
     def test_moderator_gets_stats(self):
         replies = self.ask("/stats", self.MODERATOR)

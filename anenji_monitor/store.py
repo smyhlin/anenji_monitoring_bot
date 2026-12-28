@@ -63,6 +63,11 @@ class Store:
             );
             CREATE INDEX IF NOT EXISTS grid_events_ts ON grid_events (ts);
             CREATE UNIQUE INDEX IF NOT EXISTS grid_events_ts_unique ON grid_events (ts);
+            CREATE TABLE IF NOT EXISTS grid_gaps (
+                start REAL PRIMARY KEY,
+                end REAL NOT NULL CHECK (end > start)
+            );
+            CREATE INDEX IF NOT EXISTS grid_gaps_end ON grid_gaps (end);
             CREATE TABLE IF NOT EXISTS soc_hourly (
                 hour    INTEGER PRIMARY KEY,
                 min_soc REAL    NOT NULL,
@@ -181,6 +186,35 @@ class Store:
         self._conn.commit()
 
     # -------------------------------------------------------------- history
+
+    def add_grid_gap(self, start: float, end: float) -> None:
+        with self._conn:
+            self._conn.execute(
+                "INSERT INTO grid_gaps(start, end) VALUES (?, ?) "
+                "ON CONFLICT(start) DO UPDATE SET end=max(end, excluded.end)",
+                (start, end),
+            )
+
+    def grid_gaps(
+        self, since: float, until: float, stale_after: float = 60.0
+    ) -> list[tuple[float, float]]:
+        intervals = list(self._conn.execute(
+            "SELECT start, end FROM grid_gaps WHERE end > ? AND start < ? ORDER BY start",
+            (since, until),
+        ))
+        seen = self.last_seen()
+        if seen is not None and until - seen > stale_after:
+            intervals.append((seen, until))
+        gaps: list[tuple[float, float]] = []
+        for start, end in intervals:
+            start, end = max(since, start), min(until, end)
+            if start >= end:
+                continue
+            if gaps and start <= gaps[-1][1]:
+                gaps[-1] = (gaps[-1][0], max(end, gaps[-1][1]))
+            else:
+                gaps.append((start, end))
+        return gaps
 
     def grid_events(self, since: float, until: float) -> list[tuple[float, bool]]:
         """Transitions inside the window, plus the newest one before it."""

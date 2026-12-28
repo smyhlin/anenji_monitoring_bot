@@ -20,8 +20,11 @@ class GridTransition:
     powered: bool
     at: float
     previous_duration: float
+    gap_start: float | None = None
 
     def render(self) -> str:
+        if self.gap_start is not None:
+            return text.gap_transition(self.powered, self.gap_start, self.at)
         return text.transition_message(self.powered, self.at, self.previous_duration)
 
 
@@ -58,6 +61,7 @@ class GridWatcher:
         self._store = store
         self._confirm = max(1, confirm_samples)
         self._settle = max(0.0, settle)
+        self._gap_start: float | None = None
         self._pending: bool | None = None
         self._pending_since = 0.0
         self._pending_count = 0
@@ -81,11 +85,16 @@ class GridWatcher:
         powered = grid_present(reading.values)
         state, _ = self._store.grid_state()
         if powered is not None and powered != state:
-            # Changed while the bot was down: the best known bound is the moment we
-            # last saw the old state, which is what last_seen holds.
-            anchor = self._store.last_seen() or reading.timestamp
-            self._store.set_grid_state(powered, min(anchor, reading.timestamp))
+            self._store.set_grid_state(powered, reading.timestamp)
         self._forget_pending()
+
+    def resume(self, start: float, end: float) -> None:
+        self._forget_pending()
+        self._store.add_grid_gap(start, end)
+        state, _ = self.current()
+        if state is not None:
+            self._store.set_grid_state(state, end)
+            self._gap_start = start
 
     def observe(self, reading: Reading) -> GridTransition | None:
         powered = grid_present(reading.values)
@@ -113,6 +122,7 @@ class GridWatcher:
             return None
 
         changed_at = self._pending_since
+        gap_start = self._gap_start
         self._forget_pending()
         self._store.set_grid_state(powered, changed_at)
         previous_duration = 0.0 if since is None else max(0.0, changed_at - since)
@@ -122,9 +132,10 @@ class GridWatcher:
             text.clock(changed_at),
             text.format_duration(previous_duration),
         )
-        return GridTransition(powered, changed_at, previous_duration)
+        return GridTransition(powered, changed_at, previous_duration, gap_start)
 
     def _forget_pending(self) -> None:
+        self._gap_start = None
         self._pending = None
         self._pending_since = 0.0
         self._pending_count = 0
@@ -149,6 +160,9 @@ class BatteryWatcher:
         self._settle = settle_seconds
         self._armed: set[int] | None = None
         self._pending: dict[int, float] = {}
+
+    def interrupt(self) -> None:
+        self._pending.clear()
 
     def observe(self, reading: Reading) -> list[BatteryAlert]:
         soc = reading.values.get("soc", reading.values.get("battery_soc"))
@@ -183,7 +197,10 @@ class BatteryWatcher:
 class SignalEngine:
     """Persists every polled sample and yields the events that come out of it."""
 
-    def __init__(self, store: Store, grid: GridWatcher, battery: BatteryWatcher) -> None:
+    def __init__(
+        self, store: Store, grid: GridWatcher, battery: BatteryWatcher, *, stale_after: float = 60.0
+    ) -> None:
+        self.stale_after = stale_after
         self._store = store
         self._grid = grid
         self._battery = battery
@@ -193,6 +210,11 @@ class SignalEngine:
         return self._grid
 
     def observe(self, reading: Reading) -> list[Event]:
+        last_seen = self._store.last_seen()
+        if last_seen is not None and reading.timestamp - last_seen > self.stale_after:
+            self._grid.resume(last_seen, reading.timestamp)
+            self._battery.interrupt()
+            log.info("telemetry gap %.3f to %.3f", last_seen, reading.timestamp)
         self._store.set_last_seen(reading.timestamp)
         soc = reading.values.get("soc", reading.values.get("battery_soc"))
         if soc is not None:

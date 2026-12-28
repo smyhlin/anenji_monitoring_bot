@@ -256,11 +256,27 @@ class RenderTest(unittest.TestCase):
         state.latest = reading(GRID_UP, time.time() - 300)
         self.assertIn("дані застаріли", render.status(state, REGISTERS, stale_after=60))
 
+    def test_stale_status_reports_unknown_and_labels_last_known_values(self):
+        for raw, old_state in ((GRID_UP, "Світло є"), (GRID_DOWN, "Світла немає")):
+            with self.subTest(raw=raw):
+                state = make_state({**raw, 229: 75})
+                state.latest = reading({**raw, 229: 75}, time.time() - 300)
+                body = render.status(
+                    state, REGISTERS, stale_after=60, grid_since=time.time() - 3600
+                )
+                self.assertTrue(body.startswith("⚪ <b>Стан мережі невідомий"))
+                self.assertIn("Останній відомий стан:", body)
+                self.assertIn(old_state, body)
+                self.assertIn("Останні відомі показники:", body)
+                self.assertIn("75%", body)
+                self.assertNotIn("1год", body)
+
     def test_empty_state_reports_error(self):
         state = MonitorState()
         state.last_error = "LinkDown: dongle closed"
         body = render.status(state, REGISTERS, stale_after=60)
         self.assertIn("Даних ще немає", body)
+        self.assertIn("Стан мережі невідомий", body)
         self.assertIn("LinkDown", body)
 
     def test_group_without_registers_explains_itself(self):

@@ -1,6 +1,6 @@
 [project]
 name = "anenji-monitor"
-version = "0.1.0"
+version = "0.2.0"
 description = "Telegram bot that reads an Anenji inverter over Modbus RTU on the LAN and posts grid on/off signals with uptime statistics"
 readme = "README.md"
 requires-python = ">=3.11"
